@@ -12,10 +12,12 @@ jobs:
     steps:
       - name: Hit health check endpoint
         run: |
-          url="${{ vars.APP_URL || 'https://dev-pulse-one-xi.vercel.app' }}/api/health"
+          url="${{ vars.APP_URL || 'https://kernall.vercel.app' }}/api/health"
           echo "Pinging $url"
-          status=$(curl -s -o /dev/null -w "%{http_code}" "$url")
+          body=$(curl -s -m 30 -w "\n%{http_code}" "$url")
+          status=$(echo "$body" | tail -n1)
           echo "Response status: $status"
+          echo "Response body: $(echo "$body" | sed '$d')"
           if [ "$status" -ne 200 ]; then
             echo "Health check failed with status $status"
             exit 1

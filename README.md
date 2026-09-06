@@ -1,6 +1,6 @@
 # Kernal
 
-**Live Demo:** [https://kernall.vercel.app/](https://kernall.vercel.app/)
+**Live Demo:** [kernall.vercel.app](https://kernall.vercel.app)
 
 A GitHub-integrated developer dashboard that turns your public GitHub activity into a beautiful, data-rich profile: contribution graphs, coding streaks, language breakdowns, and a developer score, all in one place.
 

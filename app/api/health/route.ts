@@ -3,6 +3,15 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 
 export async function GET() {
-  await prisma.$queryRaw`SELECT 1`;
-  return NextResponse.json({ ok: true, ts: new Date().toISOString() });
+  try {
+    await prisma.$queryRaw`SELECT 1`;
+    return NextResponse.json({ ok: true, ts: new Date().toISOString() });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.error("Health check DB query failed:", message);
+    return NextResponse.json(
+      { ok: false, error: message, ts: new Date().toISOString() },
+      { status: 503 }
+    );
+  }
 }
