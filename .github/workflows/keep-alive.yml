@@ -104,6 +104,13 @@ jobs:
             sleep 45
           }
 
+          # Cheap token check on every run, so an expired token is noticed early
+          if [ -n "$SUPABASE_ACCESS_TOKEN" ]; then
+            status=$(project_status)
+            echo "project status: $status"
+            [ "$status" = "UNKNOWN" ] && echo "::warning::Could not read project status, SUPABASE_ACCESS_TOKEN may be expired or lack permissions"
+          fi
+
           ok=1
           ping_app || ok=0
           ping_rest || ok=0
