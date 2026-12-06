@@ -9,9 +9,10 @@ export async function GET() {
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     console.error("Health check DB query failed:", message);
+    // Keep details in server logs only, this route is public
     return NextResponse.json(
-      { ok: false, error: message, ts: new Date().toISOString() },
-      { status: 503 }
+      { ok: false, error: "database unreachable", ts: new Date().toISOString() },
+      { status: 503, headers: { "Cache-Control": "no-store" } }
     );
   }
 }

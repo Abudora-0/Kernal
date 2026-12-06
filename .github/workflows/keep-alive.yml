@@ -2,23 +2,123 @@ name: Keep Supabase Alive
 
 on:
   schedule:
-    # every 3 days, well under Supabase's 7-day inactivity pause threshold
-    - cron: "0 6 */3 * *"
+    # Daily, at an odd minute: GitHub drops or delays top-of-the-hour cron runs under load
+    - cron: "23 5 * * *"
   workflow_dispatch: {}
+
+permissions:
+  actions: write # lets the first step re-enable this workflow
+  contents: read
+
+concurrency:
+  group: keep-alive
+  cancel-in-progress: false
+
+env:
+  APP_URL: ${{ vars.APP_URL || 'https://kernall.vercel.app' }}
+  SUPABASE_REF: ${{ vars.SUPABASE_PROJECT_REF || 'spcqfqymxjknkclacngu' }}
+  # Publishable (anon) key, safe to keep as a plain repo variable
+  SUPABASE_ANON_KEY: ${{ vars.SUPABASE_ANON_KEY }}
+  # Optional personal access token, lets the job restore a paused project
+  SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
 
 jobs:
   ping:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
-      - name: Hit health check endpoint
+      # GitHub disables scheduled workflows after 60 days without repo activity.
+      # Re-enabling the workflow resets that timer.
+      - name: Reset GitHub inactivity timer
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/keep-alive.yml/enable"
+
+      - name: Ping app and database
         run: |
-          url="${{ vars.APP_URL || 'https://kernall.vercel.app' }}/api/health"
-          echo "Pinging $url"
-          body=$(curl -s -m 30 -w "\n%{http_code}" "$url")
-          status=$(echo "$body" | tail -n1)
-          echo "Response status: $status"
-          echo "Response body: $(echo "$body" | sed '$d')"
-          if [ "$status" -ne 200 ]; then
-            echo "Health check failed with status $status"
+          set -uo pipefail
+
+          api="https://${SUPABASE_REF}.supabase.co"
+
+          # App health check: Vercel -> Prisma -> Supabase pooler
+          ping_app() {
+            code=$(curl -sS -m 30 --retry 3 --retry-delay 10 --retry-all-errors \
+              -o /tmp/app.json -w '%{http_code}' "$APP_URL/api/health" || echo 000)
+            echo "app /api/health -> $code"
+            head -c 300 /tmp/app.json 2>/dev/null; echo
+            [ "$code" = "200" ]
+          }
+
+          # Direct call to the Supabase API, independent of Vercel
+          ping_rest() {
+            if [ -z "$SUPABASE_ANON_KEY" ]; then
+              echo "SUPABASE_ANON_KEY not set, skipping direct API ping"
+              return 0
+            fi
+            code=$(curl -sS -m 30 --retry 3 --retry-delay 10 --retry-all-errors \
+              -o /tmp/rest.json -w '%{http_code}' \
+              -H "apikey: $SUPABASE_ANON_KEY" \
+              "$api/rest/v1/User?select=id&limit=1" || echo 000)
+            echo "supabase REST -> $code"
+            [ "$code" = "200" ]
+          }
+
+          project_status() {
+            curl -sS -m 30 -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" \
+              "https://api.supabase.com/v1/projects/$SUPABASE_REF" | jq -r '.status // "UNKNOWN"'
+          }
+
+          # Restore a paused project and wait until it is healthy again
+          heal() {
+            if [ -z "$SUPABASE_ACCESS_TOKEN" ]; then
+              echo "::warning::SUPABASE_ACCESS_TOKEN not set, cannot auto-restore a paused project"
+              return 1
+            fi
+            status=$(project_status)
+            echo "project status: $status"
+            if [ "$status" = "INACTIVE" ]; then
+              echo "Project is paused, restoring"
+              code=$(curl -sS -m 60 -X POST -o /tmp/restore.json -w '%{http_code}' \
+                -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" \
+                -H "Content-Type: application/json" -d '{}' \
+                "https://api.supabase.com/v1/projects/$SUPABASE_REF/restore" || echo 000)
+              echo "restore request -> $code"
+              case "$code" in
+                2*) ;;
+                *)
+                  head -c 300 /tmp/restore.json 2>/dev/null; echo
+                  echo "::error::Restore was rejected, check the token permissions (Project settings: Write)"
+                  return 1
+                  ;;
+              esac
+            fi
+            for _ in $(seq 1 40); do
+              status=$(project_status)
+              echo "project status: $status"
+              [ "$status" = "ACTIVE_HEALTHY" ] && break
+              sleep 30
+            done
+            [ "$status" = "ACTIVE_HEALTHY" ] || return 1
+            # give the pooler a moment to pick the tenant up again
+            sleep 45
+          }
+
+          ok=1
+          ping_app || ok=0
+          ping_rest || ok=0
+
+          if [ "$ok" -eq 0 ]; then
+            echo "First attempt failed, trying to recover"
+            if heal; then
+              ok=1
+              ping_app || ok=0
+              ping_rest || ok=0
+            fi
+          fi
+
+          if [ "$ok" -eq 0 ]; then
+            echo "::error::Supabase keep-alive failed. The project may be paused, restore it from the Supabase dashboard."
             exit 1
           fi
+          echo "All checks passed"
